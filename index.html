@@ -1,0 +1,628 @@
+
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DERMORA AI Face Scanner</title>
+
+<style>
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: Arial, sans-serif;
+  background: #eef5f4;
+  color: #263b39;
+}
+
+header {
+  background: #087f83;
+  color: white;
+  text-align: center;
+  padding: 25px;
+}
+
+header h1 {
+  letter-spacing: 5px;
+  margin: 0;
+}
+
+main {
+  max-width: 760px;
+  margin: auto;
+  padding: 16px;
+}
+
+.card {
+  background: white;
+  padding: 20px;
+  border-radius: 16px;
+  margin-bottom: 16px;
+  box-shadow: 0 2px 10px #0001;
+}
+
+h2 { color: #087f83; }
+
+.camera {
+  position: relative;
+  background: #172b2a;
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+video {
+  width: 100%;
+  display: block;
+  transform: scaleX(-1);
+}
+
+#overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: scaleX(-1);
+  pointer-events: none;
+}
+
+button {
+  border: none;
+  border-radius: 9px;
+  padding: 13px 18px;
+  background: #087f83;
+  color: white;
+  margin: 5px;
+  cursor: pointer;
+}
+
+button:disabled { opacity: .4; }
+
+.secondary { background: #687d7a; }
+
+.status {
+  background: #edf5f4;
+  padding: 12px;
+  border-radius: 9px;
+}
+
+.good { color: #16834b; }
+
+.bad { color: #c0392b; }
+
+#preview {
+  width: 100%;
+  border-radius: 12px;
+}
+
+.hidden { display: none; }
+
+.question { margin: 18px 0; }
+
+select {
+  width: 100%;
+  padding: 12px;
+  margin-top: 8px;
+  border: 1px solid #ddd;
+  border-radius: 8px;
+}
+
+.result {
+  background: #f1f7f6;
+  padding: 15px;
+  border-radius: 10px;
+  margin-top: 12px;
+}
+</style>
+</head>
+
+<body>
+
+<header>
+  <h1>DERMORA</h1>
+  <p>AI FACE & SKIN SCANNER</p>
+</header>
+
+<main>
+
+<section class="card">
+  <h2>01 | FACE SCANNER</h2>
+  <p>วางใบหน้าให้อยู่กลางกรอบและมองตรงไปที่กล้อง</p>
+
+  <label>
+    <input type="checkbox" id="consent">
+    ยินยอมให้ใช้ภาพนิ่งเพื่อวิเคราะห์สภาพผิว
+  </label>
+
+  <br><br>
+
+  <div class="camera">
+    <video id="video" autoplay muted playsinline></video>
+    <canvas id="overlay"></canvas>
+  </div>
+
+  <p id="scanStatus" class="status">
+    กดเปิดกล้องเพื่อเริ่มต้น
+  </p>
+
+  <button id="start">เปิดกล้อง</button>
+  <button id="capture" disabled>สแกนใบหน้า</button>
+  <button id="stop" class="secondary" disabled>ปิดกล้อง</button>
+
+  <div id="photoArea" class="hidden">
+    <h3>ภาพที่สแกนได้</h3>
+    <img id="preview">
+    <button id="retake" class="secondary">สแกนใหม่</button>
+  </div>
+</section>
+
+<section class="card">
+  <h2>02 | SKIN QUESTIONNAIRE</h2>
+  <div id="questions"></div>
+</section>
+
+<section class="card">
+  <h2>03 | AI SKIN ANALYSIS</h2>
+  <button id="analyze" disabled>วิเคราะห์สภาพผิว</button>
+  <p id="aiStatus" class="status">รอการสแกนใบหน้า</p>
+  <div id="result"></div>
+</section>
+
+</main>
+
+<script type="module">
+
+import {
+  FilesetResolver,
+  FaceDetector
+} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/vision_bundle.mjs";
+
+
+/* BACKEND CONFIG */
+
+const BACKEND_URL = "ใส่_URL_APPS_SCRIPT_WEB_APP_EXEC_ตรงนี้";
+
+
+/* ELEMENTS */
+
+const $ = id => document.getElementById(id);
+
+const video = $("video");
+const overlay = $("overlay");
+const ctx = overlay.getContext("2d");
+
+
+/* STATE */
+
+let detector = null;
+let camera = null;
+let scanning = false;
+let faceReady = false;
+let imageData = null;
+let lastTime = -1;
+
+
+/* QUESTIONS */
+
+const questions = [
+["หลังล้างหน้า ผิวรู้สึกอย่างไร",["ปกติ","มัน","แห้งตึง"]],
+["หน้าผากมีความมันหรือไม่",["ไม่มี","เล็กน้อย","มาก"]],
+["จมูกมีความมันหรือไม่",["ไม่มี","เล็กน้อย","มาก"]],
+["แก้มรู้สึกแห้งหรือไม่",["ไม่แห้ง","เล็กน้อย","มาก"]],
+["ผิวลอกเป็นขุยหรือไม่",["ไม่มี","บางครั้ง","บ่อย"]],
+["ทีโซนและแก้มแตกต่างกันหรือไม่",["ไม่แตกต่าง","เล็กน้อย","ชัดเจน"]],
+["มีสิวหรือไม่",["ไม่มี","เล็กน้อย","มาก"]],
+["มีสิวอุดตันหรือไม่",["ไม่มี","เล็กน้อย","มาก"]],
+["มีรอยแดงหรือระคายเคืองหรือไม่",["ไม่มี","บางครั้ง","บ่อย"]],
+["รูขุมขนกว้างหรือไม่",["ไม่กว้าง","ปานกลาง","กว้าง"]],
+["ผิวมันระหว่างวันหรือไม่",["ไม่มี","บางช่วง","ตลอดวัน"]],
+["มีรอยดำจากสิวหรือไม่",["ไม่มี","เล็กน้อย","มาก"]],
+["มีฝ้าหรือกระหรือไม่",["ไม่มี","เล็กน้อย","ชัดเจน"]],
+["ใช้ครีมกันแดดบ่อยแค่ไหน",["ทุกวัน","บางวัน","ไม่ใช้"]],
+["ปัญหาผิวที่กังวลมากที่สุด",
+ ["หน้ามัน","หน้าแห้ง","ผิวผสม","สิว","ฝ้ากระ"]]
+];
+
+
+/* BUILD QUESTIONS */
+
+questions.forEach((q,i)=>{
+
+  const div = document.createElement("div");
+  div.className = "question";
+
+  const label = document.createElement("b");
+  label.textContent = (i+1)+". "+q[0];
+
+  const select = document.createElement("select");
+  select.id = "q"+i;
+
+  const first = document.createElement("option");
+  first.value = "";
+  first.textContent = "เลือกคำตอบ";
+  select.appendChild(first);
+
+  q[1].forEach((answer,j)=>{
+    const option = document.createElement("option");
+    option.value = j;
+    option.textContent = answer;
+    select.appendChild(option);
+  });
+
+  div.append(label,select);
+  $("questions").appendChild(div);
+
+});
+
+
+/* LOAD MEDIAPIPE */
+
+async function loadDetector(){
+
+  try {
+
+    $("scanStatus").textContent =
+      "กำลังโหลดระบบ Face Detection...";
+
+    const vision = await FilesetResolver.forVisionTasks(
+      "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm"
+    );
+
+    detector = await FaceDetector.createFromOptions(
+      vision,
+      {
+        baseOptions: {
+          modelAssetPath:
+          "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite",
+          delegate: "CPU"
+        },
+        runningMode: "VIDEO",
+        minDetectionConfidence: 0.65
+      }
+    );
+
+    $("scanStatus").textContent =
+      "ระบบตรวจจับใบหน้าพร้อมใช้งาน";
+
+    $("scanStatus").className = "status good";
+
+  } catch(error) {
+
+    $("scanStatus").textContent =
+      "โหลด Face Detection ไม่สำเร็จ: "+error.message;
+
+  }
+
+}
+
+await loadDetector();
+
+
+/* OPEN CAMERA */
+
+$("start").onclick = async()=>{
+
+  try {
+
+    if(!detector) {
+      throw Error("ระบบ Face Detection ยังไม่พร้อม");
+    }
+
+    if(!navigator.mediaDevices?.getUserMedia) {
+      throw Error("กรุณาเปิดเว็บไซต์ผ่าน HTTPS");
+    }
+
+    camera = await navigator.mediaDevices.getUserMedia({
+      audio:false,
+      video:{
+        facingMode:"user",
+        width:{ideal:1280},
+        height:{ideal:720}
+      }
+    });
+
+    video.srcObject = camera;
+
+    await video.play();
+
+    overlay.width = video.videoWidth;
+    overlay.height = video.videoHeight;
+
+    scanning = true;
+
+    $("start").disabled = true;
+    $("stop").disabled = false;
+
+    detectLoop();
+
+  } catch(error) {
+
+    $("scanStatus").textContent = error.message;
+    $("scanStatus").className = "status bad";
+
+  }
+
+};
+
+
+/* REALTIME FACE DETECTION */
+
+function detectLoop(){
+
+  if(!scanning) return;
+
+  if(video.readyState >= 2 && video.currentTime !== lastTime){
+
+    lastTime = video.currentTime;
+
+    const result = detector.detectForVideo(
+      video,
+      performance.now()
+    );
+
+    ctx.clearRect(0,0,overlay.width,overlay.height);
+
+    const faces = result.detections || [];
+
+    faceReady = false;
+
+    if(faces.length === 1){
+
+      const box = faces[0].boundingBox;
+
+      const centerX = box.originX + box.width/2;
+      const centerY = box.originY + box.height/2;
+
+      const centered =
+        Math.abs(centerX-overlay.width/2) < overlay.width*.20 &&
+        Math.abs(centerY-overlay.height/2) < overlay.height*.20;
+
+      const largeEnough = box.width > overlay.width*.20;
+
+      faceReady = centered && largeEnough;
+
+      ctx.strokeStyle = faceReady ? "#20e69a" : "#ffb547";
+      ctx.lineWidth = 5;
+
+      ctx.strokeRect(
+        box.originX,
+        box.originY,
+        box.width,
+        box.height
+      );
+
+      $("scanStatus").textContent = faceReady
+        ? "พบใบหน้าแล้ว พร้อมสแกน"
+        : "กรุณาจัดใบหน้าให้อยู่กลางกรอบ";
+
+    } else if(faces.length === 0){
+
+      $("scanStatus").textContent =
+        "ไม่พบใบหน้า กรุณามองกล้อง";
+
+    } else {
+
+      $("scanStatus").textContent =
+        "พบหลายใบหน้า กรุณาให้มีหนึ่งใบหน้า";
+
+    }
+
+    $("capture").disabled = !faceReady;
+
+    $("scanStatus").className =
+      faceReady ? "status good" : "status";
+
+  }
+
+  requestAnimationFrame(detectLoop);
+
+}
+
+
+/* CAPTURE IMAGE */
+
+$("capture").onclick = ()=>{
+
+  if(!faceReady) return;
+
+  const canvas = document.createElement("canvas");
+
+  const scale = Math.min(1,1024/video.videoWidth);
+
+  canvas.width = video.videoWidth*scale;
+  canvas.height = video.videoHeight*scale;
+
+  const c = canvas.getContext("2d");
+
+  c.translate(canvas.width,0);
+  c.scale(-1,1);
+
+  c.drawImage(video,0,0,canvas.width,canvas.height);
+
+  imageData = canvas.toDataURL("image/jpeg",0.8);
+
+  $("preview").src = imageData;
+
+  $("photoArea").classList.remove("hidden");
+  $("analyze").disabled = false;
+
+  $("scanStatus").textContent = "สแกนใบหน้าเรียบร้อย";
+
+  stopCamera();
+
+};
+
+
+/* STOP CAMERA */
+
+function stopCamera(){
+
+  scanning = false;
+
+  if(camera){
+
+    camera.getTracks().forEach(track=>track.stop());
+
+    camera = null;
+
+  }
+
+  video.srcObject = null;
+
+  ctx.clearRect(0,0,overlay.width,overlay.height);
+
+  $("start").disabled = false;
+  $("stop").disabled = true;
+  $("capture").disabled = true;
+
+}
+
+$("stop").onclick = stopCamera;
+
+
+/* RETAKE */
+
+$("retake").onclick = ()=>{
+
+  imageData = null;
+
+  $("photoArea").classList.add("hidden");
+  $("analyze").disabled = true;
+
+  $("aiStatus").textContent = "รอสแกนภาพใหม่";
+  $("result").replaceChildren();
+
+};
+
+
+/* GET ANSWERS */
+
+function getAnswers(){
+
+  return questions.map((q,i)=>{
+
+    const value = $("q"+i).value;
+
+    if(value === "") {
+      throw Error("กรุณาตอบคำถามข้อ "+(i+1));
+    }
+
+    return {
+      question:q[0],
+      answer:q[1][Number(value)]
+    };
+
+  });
+
+}
+
+
+/* SEND IMAGE TO BACKEND */
+
+$("analyze").onclick = async()=>{
+
+  if(!imageData){
+    alert("กรุณาสแกนใบหน้าก่อน");
+    return;
+  }
+
+  if(!$("consent").checked){
+    alert("กรุณายินยอมก่อนส่งภาพ");
+    return;
+  }
+
+  let answers;
+
+  try{
+    answers = getAnswers();
+  }catch(error){
+    alert(error.message);
+    return;
+  }
+
+  if(BACKEND_URL.includes("ใส่_URL")){
+    alert("กรุณาตั้งค่า BACKEND_URL ก่อน");
+    return;
+  }
+
+  $("analyze").disabled = true;
+
+  $("aiStatus").textContent =
+    "กำลังส่งภาพให้ Gemini วิเคราะห์...";
+
+  try{
+
+    const response = await fetch(BACKEND_URL,{
+      method:"POST",
+      headers:{
+        "Content-Type":"text/plain;charset=utf-8"
+      },
+      body:JSON.stringify({
+        action:"analyzeSkin",
+        image:imageData.split(",")[1],
+        answers:answers
+      })
+    });
+
+    const data = await response.json();
+
+    if(!data.success){
+      throw Error(data.error || "วิเคราะห์ไม่สำเร็จ");
+    }
+
+    showResult(data.result);
+
+    $("aiStatus").textContent =
+      "วิเคราะห์สำเร็จ";
+
+  }catch(error){
+
+    $("aiStatus").textContent =
+      "เกิดข้อผิดพลาด: "+error.message;
+
+  }
+
+  $("analyze").disabled = false;
+
+};
+
+
+/* DISPLAY RESULT */
+
+function showResult(data){
+
+  const result = $("result");
+
+  result.replaceChildren();
+
+  const sections = [
+    ["ประเภทผิว",data.skinCategory],
+    ["สรุปผล",data.summary],
+    ["สิ่งที่สังเกตเห็น",data.visualObservations],
+    ["คำแนะนำ",data.careTips],
+    ["ข้อควรระวัง",data.caution]
+  ];
+
+  sections.forEach(([title,content])=>{
+
+    const div = document.createElement("div");
+    div.className = "result";
+
+    const h = document.createElement("h3");
+    h.textContent = title;
+
+    const p = document.createElement("p");
+    p.textContent = content || "ไม่มีข้อมูล";
+
+    div.append(h,p);
+
+    result.appendChild(div);
+
+  });
+
+}
+
+</script>
+
+</body>
+</html>
