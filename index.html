@@ -1,380 +1,784 @@
-
 <!DOCTYPE html>
 <html lang="th">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DERMORA AI Skin Scanner</title>
-<style>
-body{margin:0;background:#f3f7f6;color:#263b39;font-family:Arial,sans-serif}
-header{background:#087f83;color:white;text-align:center;padding:24px}
-main{max-width:760px;margin:auto;padding:16px}
-.card{background:white;padding:20px;border-radius:15px;margin-bottom:16px;box-shadow:0 2px 8px #0001}
-h2{color:#087f83}
-button{background:#087f83;color:white;border:0;padding:12px 18px;border-radius:8px;margin:5px;cursor:pointer}
-button:disabled{opacity:.5}
-video{width:100%;border-radius:12px;background:#222;transform:scaleX(-1)}
-#overlay{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;transform:scaleX(-1)}
-.camera{position:relative}
-select{display:block;width:100%;padding:12px;margin-top:8px;border:1px solid #ddd;border-radius:8px}
-.question{margin:18px 0}
-.status,.result{background:#edf5f4;padding:12px;border-radius:8px;white-space:pre-wrap}
-#preview{width:100%;max-width:420px;border-radius:12px}
-.hidden{display:none}
-</style>
-</head>
-<body>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DERMORA | AI Skin Scanner</title>
 
-<header>
-<h1>DERMORA</h1>
-<p>SMART SKINCARE ANALYSIS</p>
-</header>
-
-<main>
-
-<div class="card">
-<h2>01 | วิเคราะห์ใบหน้าด้วย AI</h2>
-<p>จัดใบหน้าให้อยู่กลางกล้อง</p>
-<label>
-<input type="checkbox" id="consent">
-ยินยอมให้ส่งภาพไปวิเคราะห์ในครั้งนี้
-</label>
-<div class="camera">
-<video id="video" autoplay muted playsinline></video>
-<canvas id="overlay"></canvas>
-</div>
-<p id="scanStatus" class="status">กรุณาเปิดกล้อง</p>
-<button id="start">เปิดกล้อง</button>
-<button id="capture" disabled>ถ่ายภาพ</button>
-<button id="stop" disabled>ปิดกล้อง</button>
-<div id="photoArea" class="hidden">
-<h3>ภาพที่ถ่าย</h3>
-<img id="preview">
-<button id="retake">ถ่ายใหม่</button>
-</div>
-</div>
-
-<div class="card">
-<h2>02 | แบบสอบถามสภาพผิว</h2>
-<div id="questions"></div>
-</div>
-
-<div class="card">
-<h2>03 | ผลการวิเคราะห์ด้วย Gemini AI</h2>
-<button id="analyze" disabled>วิเคราะห์สภาพผิว</button>
-<p id="aiStatus" class="status">รอข้อมูล</p>
-<div id="result"></div>
-</div>
-
-<div class="card">
-<h2>04 | รับผลิตภัณฑ์</h2>
-<p id="dispenseText">กรุณาวิเคราะห์สภาพผิวก่อน</p>
-<button id="dispense" class="hidden">ยืนยันจ่ายผลิตภัณฑ์</button>
-</div>
-
-</main>
-
-<iframe name="dermoraFrame" class="hidden"></iframe>
-
-<form id="analysisForm" method="POST" target="dermoraFrame" class="hidden">
-<input name="action" value="analyzeSkin">
-<input name="requestId" id="requestId">
-<textarea name="payload" id="payload"></textarea>
-</form>
-
-<form id="dispenseForm" method="POST" target="dermoraFrame" class="hidden">
-<input name="action" value="dispense">
-<input name="product" id="product">
-<input name="ticket" id="ticket">
-</form>
-
-<script type="module">
-import {FilesetResolver,FaceDetector}
-from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/vision_bundle.mjs";
-
-/* ใส่ URL Web App ล่าสุดของคุณ */
-const BACKEND_URL="https://script.google.com/macros/s/AKfycbxTJmt7tkoM_libp95f6xAYRemLmJmrJLXfuJ_yPhIZbZOiu3mV1Nm4pDwGMEsipANuUg/exec";
-
-const $=id=>document.getElementById(id);
-const video=$("video");
-const overlay=$("overlay");
-const ctx=overlay.getContext("2d");
-
-let detector=null,stream=null,looping=false;
-let faceReady=false,imageData=null,lastVideoTime=-1;
-let analysisTicket="",selectedProduct="";
-
-const questions=[
-["หลังล้างหน้า ผิวรู้สึกอย่างไร",["ปกติ","มัน","แห้งตึง"]],
-["หน้าผากมีความมันหรือไม่",["ไม่มี","เล็กน้อย","มาก"]],
-["จมูกมีความมันหรือไม่",["ไม่มี","เล็กน้อย","มาก"]],
-["แก้มรู้สึกแห้งหรือไม่",["ไม่แห้ง","เล็กน้อย","มาก"]],
-["ผิวลอกเป็นขุยหรือไม่",["ไม่มี","บางครั้ง","บ่อย"]],
-["ทีโซนและแก้มแตกต่างกันหรือไม่",["ไม่แตกต่าง","เล็กน้อย","ชัดเจน"]],
-["มีสิวหรือไม่",["ไม่มี","เล็กน้อย","มาก"]],
-["มีสิวอุดตันหรือไม่",["ไม่มี","เล็กน้อย","มาก"]],
-["มีรอยแดงหรือระคายเคืองหรือไม่",["ไม่มี","บางครั้ง","บ่อย"]],
-["รูขุมขนกว้างหรือไม่",["ไม่กว้าง","ปานกลาง","กว้าง"]],
-["ผิวมันระหว่างวันหรือไม่",["ไม่มี","บางช่วง","ตลอดวัน"]],
-["มีรอยดำจากสิวหรือไม่",["ไม่มี","เล็กน้อย","มาก"]],
-["มีฝ้าหรือกระหรือไม่",["ไม่มี","เล็กน้อย","ชัดเจน"]],
-["ใช้ครีมกันแดดบ่อยแค่ไหน",["ทุกวัน","บางวัน","ไม่ใช้"]],
-["ปัญหาผิวที่กังวลมากที่สุด",["หน้ามัน","หน้าแห้ง","ผิวผสม","สิว","ฝ้ากระ"]]
-];
-
-questions.forEach((q,i)=>{
- const div=document.createElement("div");
- div.className="question";
- const label=document.createElement("b");
- label.textContent=(i+1)+". "+q[0];
- const select=document.createElement("select");
- select.id="q"+i;
- select.add(new Option("เลือกคำตอบ",""));
- q[1].forEach((v,j)=>select.add(new Option(v,String(j))));
- div.append(label,select);
- $("questions").appendChild(div);
-});
-
-async function loadDetector(){
- try{
-  $("scanStatus").textContent="กำลังโหลดระบบตรวจจับใบหน้า...";
-  const vision=await FilesetResolver.forVisionTasks(
-   "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm"
-  );
-  detector=await FaceDetector.createFromOptions(vision,{
-   baseOptions:{
-    modelAssetPath:"https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite",
-    delegate:"CPU"
-   },
-   runningMode:"VIDEO",
-   minDetectionConfidence:.6
-  });
-  $("scanStatus").textContent="ระบบพร้อมใช้งาน";
- }catch(e){
-  $("scanStatus").textContent="โหลดระบบไม่สำเร็จ: "+e.message;
- }
-}
-await loadDetector();
-
-$("start").onclick=async()=>{
- try{
-  if(!detector)throw Error("ระบบตรวจจับใบหน้ายังไม่พร้อม");
-  if(!$("consent").checked)throw Error("กรุณายินยอมก่อนเปิดกล้อง");
-  stream=await navigator.mediaDevices.getUserMedia({
-   audio:false,video:{facingMode:"user",width:{ideal:960},height:{ideal:720}}
-  });
-  video.srcObject=stream;
-  await video.play();
-  overlay.width=video.videoWidth;
-  overlay.height=video.videoHeight;
-  looping=true;
-  $("start").disabled=true;
-  $("stop").disabled=false;
-  detectLoop();
- }catch(e){$("scanStatus").textContent=e.message}
-};
-
-function detectLoop(){
- if(!looping)return;
- if(video.readyState>=2&&video.currentTime!==lastVideoTime){
-  lastVideoTime=video.currentTime;
-  const found=detector.detectForVideo(video,performance.now()).detections||[];
-  ctx.clearRect(0,0,overlay.width,overlay.height);
-  faceReady=false;
-  if(found.length===1){
-   const b=found[0].boundingBox;
-   const cx=b.originX+b.width/2;
-   const cy=b.originY+b.height/2;
-   faceReady=Math.abs(cx-overlay.width/2)<overlay.width*.22&&
-    Math.abs(cy-overlay.height/2)<overlay.height*.22&&
-    b.width>overlay.width*.18;
-   ctx.strokeStyle=faceReady?"#20d99a":"#ffb547";
-   ctx.lineWidth=5;
-   ctx.strokeRect(b.originX,b.originY,b.width,b.height);
-   $("scanStatus").textContent=faceReady?
-    "พบใบหน้าแล้ว พร้อมถ่ายภาพ":"จัดใบหน้าให้อยู่กลางกรอบ";
-  }else{
-   $("scanStatus").textContent=found.length===0?
-    "ไม่พบใบหน้า":"กรุณาให้มีใบหน้าเพียงหนึ่งคน";
-  }
-  $("capture").disabled=!faceReady;
- }
- requestAnimationFrame(detectLoop);
-}
-
-function stopCamera(){
- looping=false;
- if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}
- video.srcObject=null;
- ctx.clearRect(0,0,overlay.width,overlay.height);
- $("start").disabled=false;
- $("stop").disabled=true;
- $("capture").disabled=true;
-}
-$("stop").onclick=stopCamera;
-
-$("capture").onclick=()=>{
- if(!faceReady)return;
- const c=document.createElement("canvas");
- const scale=Math.min(1,720/video.videoWidth);
- c.width=Math.round(video.videoWidth*scale);
- c.height=Math.round(video.videoHeight*scale);
- c.getContext("2d").drawImage(video,0,0,c.width,c.height);
- imageData=c.toDataURL("image/jpeg",.62);
- $("preview").src=imageData;
- $("photoArea").classList.remove("hidden");
- $("analyze").disabled=false;
- $("scanStatus").textContent="ถ่ายภาพเรียบร้อย";
- stopCamera();
-};
-
-$("retake").onclick=()=>{
- imageData=null;
- analysisTicket="";
- selectedProduct="";
- $("photoArea").classList.add("hidden");
- $("analyze").disabled=true;
- $("dispense").classList.add("hidden");
- $("result").replaceChildren();
- $("aiStatus").textContent="ถ่ายภาพใหม่ได้เลย";
-};
-
-function getAnswers(){
- return questions.map((q,i)=>{
-  const v=$("q"+i).value;
-  if(v==="")throw Error("กรุณาตอบข้อ "+(i+1));
-  return {question:q[0],answer:q[1][Number(v)]};
- });
-}
-
-function submitAnalysis(id,payload){
- $("requestId").value=id;
- $("payload").value=JSON.stringify(payload);
- $("analysisForm").action=BACKEND_URL;
- $("analysisForm").submit();
-}
-
-function pollResult(id){
- return new Promise((resolve,reject)=>{
-  let finished=false;
-  const start=Date.now();
-  const cb="DERMORA_CB_"+id.replace(/-/g,"");
-  let timer;
-
-  function cleanup(){
-   clearInterval(timer);
-   delete window[cb];
-  }
-
-  window[cb]=data=>{
-   if(finished||!data)return;
-   if(data.pending){
-    if(Date.now()-start>180000){
-     finished=true;cleanup();
-     reject(Error("หมดเวลารอ AI กรุณาลองใหม่"));
+  <style>
+    * {
+      box-sizing: border-box;
     }
-    return;
-   }
-   finished=true;cleanup();
-   data.success?resolve(data):reject(Error(data.error||"วิเคราะห์ไม่สำเร็จ"));
-  };
 
-  timer=setInterval(()=>{
-   if(finished)return;
-   const s=document.createElement("script");
-   s.src=BACKEND_URL+"?route=result&requestId="+
-    encodeURIComponent(id)+"&callback="+cb+"&t="+Date.now();
-   s.onerror=()=>s.remove();
-   s.onload=()=>s.remove();
-   document.body.appendChild(s);
-  },2500);
+    body {
+      margin: 0;
+      padding: 20px;
+      font-family: Arial, sans-serif;
+      background: #f4f5f7;
+      color: #252525;
+    }
 
-  setTimeout(()=>{
-   if(!finished){
-    finished=true;cleanup();
-    reject(Error("เชื่อมต่อ Backend ไม่สำเร็จ ตรวจ URL และ Deploy"));
-   }
-  },185000);
- });
-}
+    .container {
+      max-width: 760px;
+      margin: auto;
+      background: white;
+      padding: 24px;
+      border-radius: 18px;
+      box-shadow: 0 4px 20px rgba(0,0,0,.07);
+    }
 
-function addBlock(title,content){
- const box=document.createElement("div");
- box.className="result";
- const h=document.createElement("h3");
- h.textContent=title;
- box.appendChild(h);
- if(Array.isArray(content)){
-  const ul=document.createElement("ul");
-  content.forEach(t=>{
-   const li=document.createElement("li");
-   li.textContent=t;
-   ul.appendChild(li);
-  });
-  box.appendChild(ul);
- }else{
-  const p=document.createElement("p");
-  p.textContent=content||"-";
-  box.appendChild(p);
- }
- $("result").appendChild(box);
-}
+    h1, h2 {
+      text-align: center;
+      color: #344b43;
+    }
 
-function showResult(data){
- const r=data.result||{};
- const labels={
-  oily:"ผิวมัน",dry:"ผิวแห้ง",
-  combination:"ผิวผสม",acne:"มีข้อกังวลเรื่องสิว",
-  spots:"มีข้อกังวลเรื่องจุดสีผิว",
-  balanced:"ข้อมูลยังไม่พอระบุประเภทผิว"
- };
- $("result").replaceChildren();
- addBlock("ประเภทผิว",labels[r.skinCategory]||"ประเมินเบื้องต้น");
- addBlock("สรุปผล",r.summary);
- addBlock("สิ่งที่สังเกตจากภาพ",r.visualObservations);
- addBlock("คำแนะนำทั่วไป",r.careTips);
- addBlock("ข้อควรทราบ",r.caution);
- $("aiStatus").textContent="วิเคราะห์เสร็จแล้ว: "+(data.model||"Gemini");
- analysisTicket=data.dispenseTicket||"";
- selectedProduct=r.skinCategory||"";
- if(analysisTicket){
-  $("dispense").classList.remove("hidden");
-  $("dispense").disabled=false;
-  $("dispenseText").textContent="ผลวิเคราะห์พร้อมแล้ว";
- }
-}
+    .subtitle {
+      text-align: center;
+      color: #777;
+    }
 
-$("analyze").onclick=async()=>{
- try{
-  if(!imageData)throw Error("กรุณาถ่ายภาพก่อน");
-  if(!$("consent").checked)throw Error("กรุณายินยอมก่อนส่งภาพ");
-  const answers=getAnswers();
-  $("analyze").disabled=true;
-  $("aiStatus").textContent="กำลังส่งภาพให้ DERMORA AI...";
-  const id=crypto.randomUUID();
-  submitAnalysis(id,{imageData,answers});
-  const result=await pollResult(id);
-  showResult(result);
- }catch(e){
-  $("aiStatus").textContent="เกิดข้อผิดพลาด: "+e.message;
- }finally{
-  $("analyze").disabled=false;
- }
-};
+    video, canvas {
+      width: 100%;
+      border-radius: 14px;
+      background: #222;
+    }
 
-$("dispense").onclick=()=>{
- if(!analysisTicket||!["oily","dry","combination","acne","spots"].includes(selectedProduct)){
-  alert("ไม่พบ Ticket สำหรับจ่ายผลิตภัณฑ์");return;
- }
- if(!confirm("ยืนยันส่งคำสั่งจ่ายผลิตภัณฑ์หรือไม่?"))return;
- $("product").value=selectedProduct;
- $("ticket").value=analysisTicket;
- $("dispenseForm").action=BACKEND_URL;
- $("dispenseForm").submit();
- $("dispenseText").textContent="ส่งคำขอแล้ว กรุณาตรวจสอบ ESP32";
- $("dispense").disabled=true;
- analysisTicket="";
-};
-</script>
+    canvas {
+      display: none;
+    }
+
+    button {
+      width: 100%;
+      padding: 14px;
+      margin-top: 12px;
+      border: 0;
+      border-radius: 10px;
+      background: #527568;
+      color: white;
+      font-size: 16px;
+      cursor: pointer;
+    }
+
+    button:disabled {
+      opacity: .5;
+      cursor: not-allowed;
+    }
+
+    .question {
+      margin: 18px 0;
+      padding: 14px;
+      background: #f7f8f7;
+      border-radius: 10px;
+    }
+
+    .question label {
+      display: block;
+      margin-bottom: 9px;
+      font-weight: bold;
+    }
+
+    select {
+      width: 100%;
+      padding: 11px;
+      border: 1px solid #ccc;
+      border-radius: 8px;
+      font-size: 15px;
+    }
+
+    .status {
+      margin-top: 16px;
+      padding: 12px;
+      border-radius: 8px;
+      background: #edf3ef;
+      text-align: center;
+    }
+
+    .result {
+      display: none;
+      margin-top: 20px;
+      padding: 18px;
+      background: #f0f5f1;
+      border-radius: 12px;
+      line-height: 1.7;
+      white-space: pre-wrap;
+    }
+
+    .consent {
+      margin-top: 15px;
+      line-height: 1.6;
+    }
+
+    .small {
+      color: #777;
+      font-size: 13px;
+      line-height: 1.6;
+    }
+  </style>
+</head>
+
+<body>
+  <main class="container">
+
+    <h1>DERMORA</h1>
+    <p class="subtitle">AI SKIN SCANNER</p>
+
+    <h2>1. สแกนใบหน้า</h2>
+
+    <video id="video" autoplay playsinline></video>
+    <canvas id="canvas"></canvas>
+
+    <button id="startCamera">เปิดกล้อง</button>
+    <button id="captureButton" disabled>ถ่ายภาพใบหน้า</button>
+
+    <p id="cameraStatus" class="status">
+      กรุณาเปิดกล้องเพื่อเริ่มต้น
+    </p>
+
+    <h2>2. แบบสอบถามสภาพผิว</h2>
+
+    <div id="questions"></div>
+
+    <label class="consent">
+      <input type="checkbox" id="consent">
+      ฉันยินยอมให้ใช้ภาพและคำตอบเพื่อประมวลผลการวิเคราะห์ผิว
+    </label>
+
+    <button id="analyzeButton" disabled>
+      เริ่มวิเคราะห์ผิวด้วย AI
+    </button>
+
+    <p id="analysisStatus" class="status">
+      รอข้อมูลเพื่อเริ่มวิเคราะห์
+    </p>
+
+    <section id="result" class="result">
+      <h2>ผลการวิเคราะห์ DERMORA</h2>
+      <div id="resultContent"></div>
+    </section>
+
+    <p class="small">
+      หมายเหตุ: ผลวิเคราะห์จาก AI เป็นข้อมูลเบื้องต้น
+      ไม่ใช่การวินิจฉัยทางการแพทย์
+    </p>
+
+  </main>
+
+  <script>
+    // =========================================
+    // DERMORA CONFIGURATION
+    // =========================================
+
+    const BACKEND_URL =
+      "https://script.google.com/macros/s/AKfycbzTzdC6rEyiie8xtuc_K4aZM1T6Kg0AcRucq7IXc6hR5N6Kgeq0AP_70CppcBcszYC3wg/exec";
+
+    let capturedImage = "";
+    let cameraStream = null;
+    let currentRequestId = "";
+    let pollingTimer = null;
+    let pollingCount = 0;
+
+    const video = document.getElementById("video");
+    const canvas = document.getElementById("canvas");
+
+    const startCameraButton =
+      document.getElementById("startCamera");
+
+    const captureButton =
+      document.getElementById("captureButton");
+
+    const analyzeButton =
+      document.getElementById("analyzeButton");
+
+    const cameraStatus =
+      document.getElementById("cameraStatus");
+
+    const analysisStatus =
+      document.getElementById("analysisStatus");
+
+    const consent =
+      document.getElementById("consent");
+
+
+    // =========================================
+    // QUESTIONNAIRE - 15 QUESTIONS
+    // =========================================
+
+    const questions = [
+      {
+        q: "1. โดยทั่วไปผิวหน้าของคุณเป็นอย่างไร?",
+        options: [
+          "ผิวแห้ง",
+          "ผิวมัน",
+          "ผิวผสม",
+          "ผิวธรรมดา",
+          "ไม่แน่ใจ"
+        ]
+      },
+      {
+        q: "2. หลังล้างหน้า ผิวรู้สึกอย่างไร?",
+        options: [
+          "แห้งตึง",
+          "มันเร็ว",
+          "ปกติ",
+          "ระคายเคือง"
+        ]
+      },
+      {
+        q: "3. คุณมีปัญหาสิวหรือไม่?",
+        options: [
+          "ไม่มี",
+          "มีเล็กน้อย",
+          "มีปานกลาง",
+          "มีค่อนข้างมาก"
+        ]
+      },
+      {
+        q: "4. คุณมีปัญหาสิวประเภทใด?",
+        options: [
+          "สิวอุดตัน",
+          "สิวหัวดำ",
+          "สิวอักเสบ",
+          "หลายประเภท",
+          "ไม่มี"
+        ]
+      },
+      {
+        q: "5. คุณมีปัญหารอยดำหรือไม่?",
+        options: [
+          "ไม่มี",
+          "มีเล็กน้อย",
+          "มีปานกลาง",
+          "มีมาก"
+        ]
+      },
+      {
+        q: "6. คุณมีปัญหารอยแดงหรือไม่?",
+        options: [
+          "ไม่มี",
+          "มีเล็กน้อย",
+          "มีปานกลาง",
+          "มีมาก"
+        ]
+      },
+      {
+        q: "7. ผิวของคุณแพ้ง่ายหรือไม่?",
+        options: [
+          "แพ้ง่าย",
+          "ไม่แพ้ง่าย",
+          "บางครั้ง",
+          "ไม่แน่ใจ"
+        ]
+      },
+      {
+        q: "8. คุณมีปัญหาผิวแห้งลอกหรือไม่?",
+        options: [
+          "ไม่มี",
+          "บางครั้ง",
+          "บ่อยครั้ง"
+        ]
+      },
+      {
+        q: "9. คุณมีปัญหารูขุมขนกว้างหรือไม่?",
+        options: [
+          "ไม่มี",
+          "เล็กน้อย",
+          "ปานกลาง",
+          "มาก"
+        ]
+      },
+      {
+        q: "10. คุณมีปัญหาผิวหมองคล้ำหรือไม่?",
+        options: [
+          "ไม่มี",
+          "เล็กน้อย",
+          "ปานกลาง",
+          "มาก"
+        ]
+      },
+      {
+        q: "11. คุณใช้ผลิตภัณฑ์บำรุงผิวเป็นประจำหรือไม่?",
+        options: [
+          "ใช้เป็นประจำ",
+          "ใช้บางครั้ง",
+          "ไม่ค่อยใช้",
+          "ไม่ใช้"
+        ]
+      },
+      {
+        q: "12. คุณใช้ครีมกันแดดหรือไม่?",
+        options: [
+          "ทุกวัน",
+          "บางวัน",
+          "ไม่ใช้"
+        ]
+      },
+      {
+        q: "13. คุณนอนหลับเฉลี่ยกี่ชั่วโมง?",
+        options: [
+          "น้อยกว่า 5 ชั่วโมง",
+          "5-6 ชั่วโมง",
+          "7-8 ชั่วโมง",
+          "มากกว่า 8 ชั่วโมง"
+        ]
+      },
+      {
+        q: "14. คุณดื่มน้ำเป็นประจำหรือไม่?",
+        options: [
+          "ดื่มเป็นประจำ",
+          "ดื่มบ้าง",
+          "ไม่ค่อยดื่ม"
+        ]
+      },
+      {
+        q: "15. ปัญหาผิวที่คุณต้องการดูแลมากที่สุดคืออะไร?",
+        options: [
+          "สิว",
+          "ความมัน",
+          "ความแห้ง",
+          "รอยดำ",
+          "ความหมองคล้ำ",
+          "รูขุมขน",
+          "ผิวแพ้ง่าย",
+          "อื่น ๆ"
+        ]
+      }
+    ];
+
+
+    // =========================================
+    // CREATE QUESTIONNAIRE
+    // =========================================
+
+    const questionContainer =
+      document.getElementById("questions");
+
+    questions.forEach((item, index) => {
+
+      const wrapper = document.createElement("div");
+      wrapper.className = "question";
+
+      const label = document.createElement("label");
+      label.textContent = item.q;
+
+      const select = document.createElement("select");
+      select.id = "question_" + (index + 1);
+
+      const placeholder = document.createElement("option");
+      placeholder.value = "";
+      placeholder.textContent = "-- กรุณาเลือกคำตอบ --";
+
+      select.appendChild(placeholder);
+
+      item.options.forEach(option => {
+        const element = document.createElement("option");
+        element.value = option;
+        element.textContent = option;
+        select.appendChild(element);
+      });
+
+      wrapper.appendChild(label);
+      wrapper.appendChild(select);
+
+      questionContainer.appendChild(wrapper);
+
+    });
+
+
+    // =========================================
+    // OPEN CAMERA
+    // =========================================
+
+    startCameraButton.addEventListener("click", async () => {
+
+      try {
+
+        cameraStatus.textContent = "กำลังเปิดกล้อง...";
+
+        cameraStream =
+          await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: "user",
+              width: { ideal: 1280 },
+              height: { ideal: 720 }
+            },
+            audio: false
+          });
+
+        video.srcObject = cameraStream;
+
+        await video.play();
+
+        captureButton.disabled = false;
+
+        cameraStatus.textContent =
+          "เปิดกล้องสำเร็จ สามารถถ่ายภาพได้";
+
+      } catch (error) {
+
+        cameraStatus.textContent =
+          "ไม่สามารถเปิดกล้องได้ กรุณาอนุญาตการใช้กล้อง";
+
+        console.error(error);
+
+      }
+
+    });
+
+
+    // =========================================
+    // CAPTURE IMAGE
+    // =========================================
+
+    captureButton.addEventListener("click", () => {
+
+      if (!video.videoWidth || !video.videoHeight) {
+        cameraStatus.textContent =
+          "กล้องยังไม่พร้อม กรุณาลองอีกครั้ง";
+        return;
+      }
+
+      const maxWidth = 720;
+
+      const scale = Math.min(
+        1,
+        maxWidth / video.videoWidth
+      );
+
+      canvas.width =
+        Math.round(video.videoWidth * scale);
+
+      canvas.height =
+        Math.round(video.videoHeight * scale);
+
+      const context = canvas.getContext("2d");
+
+      context.drawImage(
+        video,
+        0,
+        0,
+        canvas.width,
+        canvas.height
+      );
+
+      capturedImage =
+        canvas.toDataURL("image/jpeg", 0.62);
+
+      cameraStatus.textContent =
+        "ถ่ายภาพสำเร็จ พร้อมส่งให้ AI วิเคราะห์";
+
+      analyzeButton.disabled = false;
+
+    });
+
+
+    // =========================================
+    // GET ANSWERS
+    // =========================================
+
+    function getAnswers() {
+
+      const answers = [];
+
+      for (let i = 1; i <= 15; i++) {
+
+        const element =
+          document.getElementById("question_" + i);
+
+        if (!element || !element.value) {
+          throw new Error(
+            "กรุณาตอบคำถามให้ครบทั้ง 15 ข้อ"
+          );
+        }
+
+        answers.push({
+          question: questions[i - 1].q,
+          answer: element.value
+        });
+
+      }
+
+      return answers;
+
+    }
+
+
+    // =========================================
+    // CREATE REQUEST ID
+    // =========================================
+
+    function createRequestId() {
+
+      return "DERMORA_" +
+        Date.now() + "_" +
+        Math.random().toString(36).substring(2, 10);
+
+    }
+
+
+    // =========================================
+    // SUBMIT TO GOOGLE APPS SCRIPT
+    // =========================================
+
+    function submitToBackend(payload) {
+
+      const form = document.createElement("form");
+
+      form.method = "POST";
+      form.action = BACKEND_URL;
+      form.target = "dermoraBackendFrame";
+      form.style.display = "none";
+
+      const actionInput =
+        document.createElement("input");
+
+      actionInput.name = "action";
+      actionInput.value = "analyzeSkin";
+
+      const payloadInput =
+        document.createElement("input");
+
+      payloadInput.name = "payload";
+      payloadInput.value = JSON.stringify(payload);
+
+      const requestInput =
+        document.createElement("input");
+
+      requestInput.name = "requestId";
+      requestInput.value = currentRequestId;
+
+      form.appendChild(actionInput);
+      form.appendChild(payloadInput);
+      form.appendChild(requestInput);
+
+      document.body.appendChild(form);
+
+      form.submit();
+
+      form.remove();
+
+    }
+
+
+    // =========================================
+    // JSONP RESULT POLLING
+    // =========================================
+
+    function checkResult() {
+
+      if (!currentRequestId) return;
+
+      pollingCount++;
+
+      if (pollingCount > 74) {
+
+        clearInterval(pollingTimer);
+
+        analysisStatus.textContent =
+          "หมดเวลารอผล กรุณาลองใหม่อีกครั้ง";
+
+        analyzeButton.disabled = false;
+
+        return;
+
+      }
+
+      const callbackName =
+        "dermoraCallback_" +
+        Date.now() + "_" +
+        Math.floor(Math.random() * 10000);
+
+      window[callbackName] = function(data) {
+
+        delete window[callbackName];
+
+        if (!data) return;
+
+        if (
+          data.status === "success" ||
+          data.success === true
+        ) {
+
+          clearInterval(pollingTimer);
+
+          showResult(data);
+
+        } else if (data.status === "error") {
+
+          clearInterval(pollingTimer);
+
+          analysisStatus.textContent =
+            data.message || "เกิดข้อผิดพลาดในการวิเคราะห์";
+
+          analyzeButton.disabled = false;
+
+        }
+
+      };
+
+      const script = document.createElement("script");
+
+      script.src =
+        BACKEND_URL +
+        "?route=result" +
+        "&requestId=" +
+        encodeURIComponent(currentRequestId) +
+        "&callback=" +
+        encodeURIComponent(callbackName);
+
+      script.onerror = function() {
+        delete window[callbackName];
+        script.remove();
+      };
+
+      script.onload = function() {
+        script.remove();
+      };
+
+      document.body.appendChild(script);
+
+    }
+
+
+    // =========================================
+    // SHOW AI RESULT
+    // =========================================
+
+    function showResult(data) {
+
+      analysisStatus.textContent =
+        "วิเคราะห์เสร็จเรียบร้อย";
+
+      const resultBox =
+        document.getElementById("result");
+
+      const resultContent =
+        document.getElementById("resultContent");
+
+      let resultText = "";
+
+      if (typeof data.result === "string") {
+
+        resultText = data.result;
+
+      } else if (data.result) {
+
+        resultText =
+          JSON.stringify(data.result, null, 2);
+
+      } else {
+
+        resultText =
+          JSON.stringify(data, null, 2);
+
+      }
+
+      resultContent.textContent = resultText;
+
+      resultBox.style.display = "block";
+
+      resultBox.scrollIntoView({
+        behavior: "smooth"
+      });
+
+      analyzeButton.disabled = false;
+
+    }
+
+
+    // =========================================
+    // START AI ANALYSIS
+    // =========================================
+
+    analyzeButton.addEventListener("click", () => {
+
+      try {
+
+        if (!capturedImage) {
+          throw new Error("กรุณาถ่ายภาพใบหน้าก่อน");
+        }
+
+        if (!consent.checked) {
+          throw new Error("กรุณายืนยันความยินยอมก่อน");
+        }
+
+        const answers = getAnswers();
+
+        currentRequestId = createRequestId();
+
+        pollingCount = 0;
+
+        analysisStatus.textContent =
+          "กำลังส่งภาพและคำตอบไปยัง AI...";
+
+        analyzeButton.disabled = true;
+
+        const payload = {
+          image: capturedImage,
+          answers: answers,
+          requestId: currentRequestId,
+          timestamp: new Date().toISOString()
+        };
+
+        submitToBackend(payload);
+
+        setTimeout(() => {
+
+          analysisStatus.textContent =
+            "AI กำลังวิเคราะห์ข้อมูล กรุณารอสักครู่...";
+
+          pollingTimer = setInterval(
+            checkResult,
+            2500
+          );
+
+        }, 1500);
+
+      } catch (error) {
+
+        analysisStatus.textContent =
+          error.message;
+
+        analyzeButton.disabled = false;
+
+      }
+
+    });
+
+
+    // =========================================
+    // HIDDEN IFRAME FOR POST
+    // =========================================
+
+    const backendFrame =
+      document.createElement("iframe");
+
+    backendFrame.name = "dermoraBackendFrame";
+    backendFrame.style.display = "none";
+
+    document.body.appendChild(backendFrame);
+
+
+    // =========================================
+    // CLEANUP CAMERA
+    // =========================================
+
+    window.addEventListener("beforeunload", () => {
+
+      if (cameraStream) {
+
+        cameraStream.getTracks().forEach(track => {
+          track.stop();
+        });
+
+      }
+
+      if (pollingTimer) {
+        clearInterval(pollingTimer);
+      }
+
+    });
+
+  </script>
+
 </body>
 </html>
